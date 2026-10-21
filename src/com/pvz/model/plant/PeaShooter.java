@@ -53,12 +53,12 @@ public class PeaShooter extends Plant {
         return new Pea(x + MUZZLE_OFFSET_X, y + MUZZLE_OFFSET_Y, row);
     }
 
-    /**
-     * 同一行、且位于自己右侧（还没走过自己）的存活僵尸才算目标
+     /* 同一行、且判定框右边缘越过枪口的存活僵尸才算目标：
+     * 这样正在晴咬自己（身体趴在植物上）的僵尸也会被算进去，被吃时不会停火
      */
     private boolean hasZombieAhead(List<Zombie> zombies) {
         for (Zombie z : zombies) {
-            if (z.isTargetable() && z.getRow() == row && z.getBodyX() > x + 20) {
+            if (z.isTargetable() && z.getRow() == row && z.getHitRightX() > x + MUZZLE_OFFSET_X) {
                 return true;
             }
         }

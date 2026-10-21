@@ -45,6 +45,7 @@ public class GamePanel_UI {
     private Image gameOverImg;
     private Image sunFlowerCardImg;
     private Image peaShooterCardImg;
+    private Image largeWaveImg; // "一大波僵尸正在接近"警示 banner
 
     // --- 主菜单布局（按 1338x619 的参考合成图换算到 1400x600）---
     private static final int TITLE_X = 12, TITLE_Y = 2, TITLE_W = 1046, TITLE_H = 217;
@@ -86,6 +87,8 @@ public class GamePanel_UI {
             // 卡片使用 GIF 的第一帧（静态）；种到草坪上的是动画
             sunFlowerCardImg = loadStaticFrame("/com/pvz/plant/SunFlower/SunFlower.gif");
             peaShooterCardImg = loadStaticFrame("/com/pvz/plant/PeaShooter/Peashooter.gif");
+            // 一大波僵尸警示 banner
+            largeWaveImg = new ImageIcon(getClass().getResource("/com/pvz/set_background/LargeWave.gif")).getImage();
         } catch (Exception e) {
             e.printStackTrace();
         }
@@ -136,26 +139,33 @@ public class GamePanel_UI {
         drawStage(g2, state);
 
         // 2. 顶部卡片槽与阳光提示（进入战斗后才出现）
-        if (state == GamePanel.GameState.SINGLE_LANE || state == GamePanel.GameState.FULL_LAWN) {
+        if (state == GamePanel.GameState.SINGLE_LANE
+                || state == GamePanel.GameState.LARGE_WAVE
+                || state == GamePanel.GameState.FULL_LAWN) {
             drawTopSeedBar(g2);
         }
 
         // 3~7. 实体
         drawEntities(g2);
 
-        // 8. 戴夫讲话
+        // 8. 一大波僵尸警示
+        if (state == GamePanel.GameState.LARGE_WAVE) {
+            drawLargeWaveWarning(g2);
+        }
+
+        // 9. 戴夫讲话
         if (state == GamePanel.GameState.DAVE_TALKING) {
             drawDaveDialogue(g2);
         }
 
-        // 9. 失败结算
+        // 10. 失败结算
         if (state == GamePanel.GameState.GAME_OVER) {
             drawGameOver(g2);
         }
     }
 
     private void drawStage(Graphics2D g2, GamePanel.GameState state) {
-        if (state == GamePanel.GameState.FULL_LAWN) {
+        if (state == GamePanel.GameState.FULL_LAWN || state == GamePanel.GameState.LARGE_WAVE) {
             drawFull(g2, bgFullLawn);
         } else if (state == GamePanel.GameState.SINGLE_LANE) {
             drawFull(g2, bgSingleLane);
@@ -380,5 +390,35 @@ public class GamePanel_UI {
             int cy = (GamePanel.SCREEN_HEIGHT - h) / 2 + shakeY;
             g2.drawImage(gameOverImg, cx, cy, w, h, game);
         }
+    }
+
+    // ==================== 一大波僵尸警示 ====================
+
+    /**
+     * 屏幕中上显示 "一大波僵尸正在接近"。
+     * LargeWave.gif 是 286x34 的横条 banner，放大 2 倍居中；
+     * 文字字号与戴夫对话框一致（30pt 粗体），加阴影保证压在草坪上也清晰。
+     */
+    private void drawLargeWaveWarning(Graphics2D g2) {
+        // banner 图（居中，屏幕上半部）
+        if (largeWaveImg != null) {
+            int w = largeWaveImg.getWidth(null) * 2;
+            int h = largeWaveImg.getHeight(null) * 2;
+            int x = (GamePanel.SCREEN_WIDTH - w) / 2;
+            int y = 110;
+            g2.drawImage(largeWaveImg, x, y, w, h, game);
+        }
+
+        // 警示文字
+        //String msg = "一大波僵尸正在接近";
+        g2.setFont(new Font("Microsoft YaHei", Font.BOLD, 30));
+        FontMetrics fm = g2.getFontMetrics();
+        //int textW = fm.stringWidth(msg);
+       // int textX = (GamePanel.SCREEN_WIDTH - textW) / 2;
+        //int textY = 200;
+       // g2.setColor(new Color(0, 0, 0, 150));
+        //g2.drawString(msg, textX + 2, textY + 3);
+        //g2.setColor(new Color(255, 226, 120));
+        //g2.drawString(msg, textX, textY);
     }
 }

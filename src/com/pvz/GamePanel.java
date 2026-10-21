@@ -9,6 +9,7 @@ import com.pvz.model.plant.PeaShooter;
 import com.pvz.model.plant.SunFlower;
 import com.pvz.model.zombie.ConeZombie;
 import com.pvz.model.zombie.UsualZombie;
+import com.pvz.model.zombie.ScreenDoorZombie;
 
 import javax.swing.JPanel;
 import java.awt.Color;
@@ -55,7 +56,7 @@ public class GamePanel extends JPanel implements Runnable {
     private static final int SUN_COUNTER_X = 55;
     private static final int SUN_COUNTER_Y = 45;
 
-    public enum GameState { MENU, DAVE_TALKING, SODDING, SINGLE_LANE, FULL_LAWN, GAME_OVER }
+    public enum GameState { MENU, DAVE_TALKING, SODDING, SINGLE_LANE, LARGE_WAVE, FULL_LAWN, GAME_OVER }
 
     /** 主菜单里可选的难度 */
     public enum GameMode { NORMAL, HARD }
@@ -104,6 +105,9 @@ public class GamePanel extends JPanel implements Runnable {
     // 失败画面震动的帧计数
     int gameOverFrame = 0;
 
+    // 一大波僵尸警示的剩余帧（约 3 秒）
+    int largeWaveTimer = 0;
+
     private final GamePanel_UI ui;
     private Thread gameThread;
     private boolean isRunning = false;
@@ -149,7 +153,7 @@ public class GamePanel extends JPanel implements Runnable {
                 TEST_ROW, SCREEN_WIDTH + 100));
         spawnFirstWaveZombies();
     }
-
+    //简单模式：第一批僵尸
     /** 第一批僵尸：出场 X 随机落在右边缘一带，等待时间错开形成排队进场 */
     private void spawnFirstWaveZombies() {
         Random rand = new Random();
@@ -187,6 +191,26 @@ public class GamePanel extends JPanel implements Runnable {
         }
     }
 
+    /**
+     * 第一波僵尸全部清空：切到"一大波"警示，同时补齐另外 4 行的小推车。
+     * 单条草坪只放了 TEST_ROW 那一辆，其余 4 行此时补上，进入满屏草坪后 5 行都有防护。
+     */
+    private void enterLargeWave() {
+        currentState = GameState.LARGE_WAVE;
+        largeWaveTimer = 180; // 约 3 秒（60fps × 3）
+        for (int row = 0; row < GRID_ROWS; row++) {
+            if (row == TEST_ROW) continue; // 第 2 行已经放过
+            boolean hasMower = false;
+            for (LawnMower m : mowers) {
+                if (m.getRow() == row) { hasMower = true; break; }
+            }
+            if (!hasMower) {
+                mowers.add(new LawnMower(lawnLeftX() - 78, laneBottomFor(row) - 57,
+                        row, SCREEN_WIDTH + 100));
+            }
+        }
+    }
+
 /*设置行数和列数的间距
  */
     /** 第 col 列的左边界 X */
@@ -208,12 +232,13 @@ public class GamePanel extends JPanel implements Runnable {
 
     /** 草坪左边界 X，也是僵尸"到家门"的判定线 */
     private int lawnLeftX() {
-        return currentState == GameState.FULL_LAWN ? FULL_GRID_START_X : GRID_START_X;
+        return (currentState == GameState.FULL_LAWN || currentState == GameState.LARGE_WAVE)
+                ? FULL_GRID_START_X : GRID_START_X;
     }
 
     /** 第 row 行的下边界 Y */
     private int laneBottomFor(int row) {
-        if (currentState == GameState.FULL_LAWN) {
+        if (currentState == GameState.FULL_LAWN || currentState == GameState.LARGE_WAVE) {
             return FULL_GRID_START_Y + (row + 1) * FULL_CELL_HEIGHT;
         }
         return laneBottom(row);
@@ -268,7 +293,7 @@ public class GamePanel extends JPanel implements Runnable {
 
         // 2. 如果已选中卡片，点击草坪网格进行种植
         if (selectedCard != CARD_NONE) {
-            boolean fullLawn = (currentState == GameState.FULL_LAWN);
+            boolean fullLawn = (currentState == GameState.FULL_LAWN || currentState == GameState.LARGE_WAVE);
             int gridX = fullLawn ? FULL_GRID_START_X : GRID_START_X;
             int gridY = fullLawn ? FULL_GRID_START_Y : GRID_START_Y;
             int cellW = fullLawn ? FULL_CELL_WIDTH : CELL_WIDTH;
@@ -401,6 +426,16 @@ public class GamePanel extends JPanel implements Runnable {
             return;
         }
 
+        // --- 一大波僵尸警示：倒计时结束后进入满屏草坪战斗 ---
+        if (currentState == GameState.LARGE_WAVE) {
+            if (largeWaveTimer > 0) {
+                largeWaveTimer--;
+            } else {
+                currentState = GameState.FULL_LAWN;
+            }
+            // 不 return：让向日葵继续产阳光，僵尸列表为空其余逻辑空转
+        }
+
         // 1. 更新植物状态并清理死亡植物
         for (int i = plants.size() - 1; i >= 0; i--) {
             Plant p = plants.get(i);
@@ -444,6 +479,11 @@ public class GamePanel extends JPanel implements Runnable {
             }
         }
 
+        // 单条草坪：第一波僵尸全部清空后，弹出"一大波"警示并切到满屏草坪
+        if (currentState == GameState.SINGLE_LANE && zombies.isEmpty()) {
+            enterLargeWave();
+        }
+
         // 3. 更新豌豆并检测命中
         for (int i = peas.size() - 1; i >= 0; i--) {
             Pea pea = peas.get(i);
@@ -454,7 +494,7 @@ public class GamePanel extends JPanel implements Runnable {
                 if (!z.isTargetable() || z.getRow() != pea.getRow()) continue;
 
                 int zombieLeft = z.getBodyX();
-                int zombieRight = zombieLeft + 55;
+                int zombieRight = z.getHitRightX();
                 if (pea.getX() + Pea.WIDTH >= zombieLeft && pea.getX() <= zombieRight) {
                     z.takeDamage(pea.getDamage());
                     hit = true;

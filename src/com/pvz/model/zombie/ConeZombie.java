@@ -52,7 +52,7 @@ public class ConeZombie extends Zombie {
     private void transformToUsualZombieResources() {
         try {
             String usualPath = "/com/pvz/zombie/UsualZombie/";
-            this.waitGif = new ImageIcon(getClass().getResource(usualPath + "wait.gif")).getImage();
+           
             this.walkGif = new ImageIcon(getClass().getResource(usualPath + "Zombie.gif")).getImage();
             this.attackGif = new ImageIcon(getClass().getResource(usualPath + "ZombieAttack.gif")).getImage();
         } catch (Exception e) {

@@ -9,6 +9,7 @@ import javax.swing.ImageIcon;
 import java.awt.Component;
 import java.awt.Graphics2D;
 import java.awt.Image;
+import java.awt.Rectangle;
 import java.awt.image.BufferedImage;
 import java.io.InputStream;
 import org.w3c.dom.Element;
@@ -39,8 +40,18 @@ public abstract class Zombie extends GameObject {
 
     // --- 掉头特效 ---
     private static final int HEAD_DROP_FRAMES = 60; // 掉落动画播放约 1 秒
-    // 掉头素材和身体素材是同一套像素比例（素材原宽 166），用同样的缩放比绘制
-    private static final double HEAD_DROP_SCALE = DRAW_WIDTH / 166.0;
+    // 掉头素材和身体素材是同一套像素比例（普通僵尸素材原宽 166）。
+    // 气球（207）、龟壳（216）素材画布更宽，子类可以改成 width / 素材原宽。
+    protected double headDropScale = DRAW_WIDTH / 166.0;
+    // 掉头特效相对僵尸左上角的摆放偏移（气球、龟壳素材头部位置不同，子类可调）
+    protected int headDropOffsetX = 30;
+    protected int headDropOffsetY = 0;
+
+    /**
+     * 素材可见区域裁剪，null 表示整张画布。
+     * 例如气球僵尸素材上方有大片留给气球的空白，裁剪后绘制才不会变成半截大小。
+     */
+    protected Rectangle srcCrop;
 
     protected ZombieState state = ZombieState.WALK;
 
@@ -260,8 +271,8 @@ public abstract class Zombie extends GameObject {
         // 临界血量判断：触发掉头逻辑 (例如 HP <= 90 时掉头)
         if (this.hp <= 90 && !isHeadDropped && headDropFrames != null) {
             isHeadDropped = true;
-            headDropX = this.x + 30; // 记录掉头位置
-            headDropY = this.y;
+            headDropX = this.x + headDropOffsetX; // 记录掉头位置
+            headDropY = this.y + headDropOffsetY;
             headDropTimer = HEAD_DROP_FRAMES; // 掉落的头显示约 1 秒
 
             // 切换状态为无头状态
@@ -325,13 +336,29 @@ public abstract class Zombie extends GameObject {
     }
 
     /**
+     * 豌豆可命中范围的右边界。
+     * 啃咬植物时僵尸身体趴在植物上，判定框向右扩 40px 盖住植物，
+     * 否则豌豆从枪口（植物左上角 +38）出生时已经在僵尸身后，永远打不中
+     */
+    public int getHitRightX() {
+        boolean eating = state == ZombieState.ATTACK || state == ZombieState.LOST_HEAD_ATTACK;
+        return getBodyX() + 45 + (eating ? 40 : 0);
+    }
+
+    /**
      * 重写绘制逻辑：除了绘制身体外，若处于掉头状态，同时绘制掉落的头
      */
     @Override
     public void draw(Graphics2D g2, Component observer) {
-        // 1. 绘制僵尸身体
+        // 1. 绘制僵尸身体（有裁剪区域时只画素材里真正有内容的这一块）
         if (currentImage != null) {
-            g2.drawImage(currentImage, x, y, width, height, observer);
+            if (srcCrop != null) {
+                g2.drawImage(currentImage, x, y, x + width, y + height,
+                        srcCrop.x, srcCrop.y, srcCrop.x + srcCrop.width, srcCrop.y + srcCrop.height,
+                        observer);
+            } else {
+                g2.drawImage(currentImage, x, y, width, height, observer);
+            }
         }
 
         // 2. 掉头时手动逐帧播放掉落的头（直接画动图 GIF 会出现灰色残影）
@@ -343,8 +370,8 @@ public abstract class Zombie extends GameObject {
             // 每一帧的"画布"尺寸不同（头会边转边飞），统一按素材原始比例缩放，
             // 这样掉落的头和长在身体上的头是一样大的
             Image head = headDropFrames[index];
-            int headW = (int) Math.round(head.getWidth(null) * HEAD_DROP_SCALE);
-            int headH = (int) Math.round(head.getHeight(null) * HEAD_DROP_SCALE);
+            int headW = (int) Math.round(head.getWidth(null) * headDropScale);
+            int headH = (int) Math.round(head.getHeight(null) * headDropScale);
             g2.drawImage(head, headDropX, headDropY, headW, headH, observer);
         }
     }
