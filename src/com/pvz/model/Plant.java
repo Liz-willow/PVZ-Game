@@ -3,6 +3,8 @@ package com.pvz.model;
 import com.pvz.base.GameObject;
 
 public abstract class Plant extends GameObject {
+    public static final int DRAW_SIZE = 64; // 植物统一绘制尺寸
+
     protected int row; // 所在网格行 (0-4)
     protected int col; // 所在网格列 (0-8)
 

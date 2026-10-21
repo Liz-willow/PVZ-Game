@@ -1,15 +1,23 @@
 package com.pvz.model;
 
 import com.pvz.base.GameObject;
+import javax.imageio.ImageIO;
+import javax.imageio.ImageReader;
+import javax.imageio.metadata.IIOMetadataNode;
+import javax.imageio.stream.ImageInputStream;
 import javax.swing.ImageIcon;
 import java.awt.Component;
 import java.awt.Graphics2D;
 import java.awt.Image;
+import java.awt.image.BufferedImage;
+import java.io.InputStream;
+import org.w3c.dom.Element;
+import org.w3c.dom.NodeList;
 
 public abstract class Zombie extends GameObject {
     // --- 僵尸状态枚举 ---
     public enum ZombieState {
-        WAIT,               // 等待
+        WAIT,               // 右侧待机（出场等待动画）
         WALK,               // 正常行走
         ATTACK,             // 啃咬攻击
         LOST_HEAD_WALK,     // 掉头后行走
@@ -18,16 +26,34 @@ public abstract class Zombie extends GameObject {
         BOOM_DIE            // 樱桃炸弹爆炸死亡
     }
 
+    // --- 统一绘制尺寸（素材原图 166x144，按比例缩放到 120x104）---
+    public static final int DRAW_WIDTH = 120;
+    public static final int DRAW_HEIGHT = 104;
+    public static final int FEET_OFFSET_Y = 103; // 可见脚底距图片顶部的距离
+    public static final int BODY_OFFSET_X = 53;  // 可见身体距图片左边缘的偏移
+
+    // --- 啃咬节奏：每 0.5 秒咬一口，12 口正好 6 秒吃完一株植物 ---
+    public static final int BITE_INTERVAL_MS = 500;
+    public static final int EAT_DURATION_MS = 6000;
+    public static final int DEATH_ANIM_FRAMES = 45; // 死亡动画约 0.75 秒
+
+    // --- 掉头特效 ---
+    private static final int HEAD_DROP_FRAMES = 60; // 掉落动画播放约 1 秒
+    // 掉头素材和身体素材是同一套像素比例（素材原宽 166），用同样的缩放比绘制
+    private static final double HEAD_DROP_SCALE = DRAW_WIDTH / 166.0;
+
     protected ZombieState state = ZombieState.WALK;
 
-    
-   
+
+
+
+    protected int row; // 僵尸所在的草坪行数 (0 - 4)
 
     // --- 图像资源 ---
     protected Image waitGif;
     protected Image walkGif;
     protected Image attackGif;
-    protected Image lostHeadGif;       // 单独的掉头特效 (掉落的头)
+    protected Image[] headDropFrames;  // 掉落的头（逐帧手动播放，避免 GIF 灰底残影）
     protected Image lostHeadWalkGif;   // 掉头后的行走GIF
     protected Image lostHeadAttackGif; // 掉头后的攻击GIF
     protected Image dieGif;            // 倒地死亡GIF
@@ -38,11 +64,16 @@ public abstract class Zombie extends GameObject {
     protected int headDropX, headDropY;     // 头部掉落的坐标
     protected int headDropTimer = 0;         // 掉头特效显示倒计时 (毫秒/帧数)
 
-    protected int speed = 1;     // 移动速度
-    protected int attackPower = 10; // 攻击力
+    // --- 移动与啃咬控制参数 ---
+    protected double speed = 0.4;    // 每帧移动像素（0.4 * 60 ≈ 24 像素/秒）
+    protected int attackPower = 10;  // 基础攻击力（保留字段，伤害由植物血量换算）
+    private double moveBuffer = 0;   // 小数位移累积器，保证低速也能平滑移动
+    private long biteTimer = 0;      // 上一次啃咬的时间戳（0 表示还没咬过）
+    private int waitFrames = 0;      // 右侧待机剩余帧数
+    private int deathFrames = 0;     // 死亡动画剩余帧数
 
-    public Zombie(int x, int y, int width, int height, int hp) {
-        super(x, y, width, height, hp);
+    public Zombie(int x, int y, int hp) {
+        super(x, y, DRAW_WIDTH, DRAW_HEIGHT, hp);
         // 加载通用的樱桃炸弹死亡特效 (来自 UsualZombie)
         try {
             this.boomDieGif = new ImageIcon(getClass().getResource("/com/pvz/zombie/UsualZombie/BoomDie.gif")).getImage();
@@ -56,32 +87,69 @@ public abstract class Zombie extends GameObject {
      */
     @Override
     public void update() {
-        if (!alive) return;
+        if (!isAlive()) return;
 
         // 处理单独掉落的头的显示倒计时
         if (headDropTimer > 0) {
             headDropTimer--;
         }
 
+        // 右侧待机：先播放 wait 动图，倒计时结束后才开始走
+        if (state == ZombieState.WAIT) {
+            if (waitFrames > 0) {
+                waitFrames--;
+            }
+            if (waitFrames <= 0) {
+                state = ZombieState.WALK;
+            }
+            updateCurrentImage();
+            return;
+        }
+
+        // 死亡动画播放期间不再移动，播放完由 GamePanel 移除
+        if (state == ZombieState.DIE || state == ZombieState.BOOM_DIE) {
+            if (deathFrames > 0) {
+                deathFrames--;
+            }
+            updateCurrentImage();
+            return;
+        }
+
         // 根据当前状态执行相应逻辑
         switch (state) {
             case WALK:
             case LOST_HEAD_WALK:
-                this.x -= speed; // 向左移动
+                moveLeft(); // 向左移动
                 break;
 
             case ATTACK:
             case LOST_HEAD_ATTACK:
                 // 停止移动，执行攻击植物逻辑（扣植物HP）
                 break;
-
-            case DIE:
-            case BOOM_DIE:
-                // 死亡动画播放完毕后标记为不存活
-                break;
         }
 
         // 刷新当前需要渲染的图片指针
+        updateCurrentImage();
+    }
+
+    /**
+     * 向左移动。用小数累积器，避免低速时每帧取整导致完全不动
+     */
+    private void moveLeft() {
+        moveBuffer += speed;
+        int step = (int) moveBuffer;
+        if (step != 0) {
+            this.x -= step;
+            moveBuffer -= step;
+        }
+    }
+
+    /**
+     * 进入右侧待机状态，frames 帧后自动开始行走
+     */
+    public void startWaiting(int frames) {
+        this.state = ZombieState.WAIT;
+        this.waitFrames = frames;
         updateCurrentImage();
     }
 
@@ -113,22 +181,29 @@ public abstract class Zombie extends GameObject {
                 break;
         }
     }
-    // 在 Zombie.java 中补充/更新以下方法：
 
-/**
- * 检查僵尸前方是否有植物（碰撞检测与进食逻辑）
- */
-public void checkPlantCollision(java.util.List<Plant> plants) {
-    if (!alive || state == ZombieState.DIE || state == ZombieState.BOOM_DIE) return;
+    /**
+     * 检查僵尸前方是否有植物（碰撞检测与进食逻辑）
+     */
+    public void checkPlantCollision(java.util.List<Plant> plants) {
+        if (!isTargetable()) return;
+        if (state == ZombieState.WAIT) return; // 待机时不吃东西
 
-    boolean eatingNow = false;
+        boolean eatingNow = false;
 
-    for (Plant plant : plants) {
-        if (!plant.isAlive()) continue;
+        for (Plant plant : plants) {
+            if (!plant.isAlive()) continue;
 
-        // 判定条件：僵尸与植物在同一行，且僵尸的 X 坐标与植物重叠 (进入啃咬范围)
-        if (this.row == plant.getRow() && this.x >= plant.getX() - 30 && this.x <= plant.getX() + 40) {
-            eatingNow = true;
+            // 判定条件：同一行，且僵尸可见身体与植物矩形发生重叠
+            if (this.row != plant.getRow()) continue;
+
+            int bodyLeft = getBodyX();
+            int bodyRight = bodyLeft + 55; // 可见身体宽度约 55 像素
+            boolean overlap = bodyLeft <= plant.getX() + plant.getWidth()
+                    && bodyRight >= plant.getX();
+
+            if (overlap) {
+                eatingNow = true;
 
             // 1. 切换状态为啃咬进食 (ATTACK / LOST_HEAD_ATTACK)
             if (isHeadDropped) {
@@ -137,8 +212,8 @@ public void checkPlantCollision(java.util.List<Plant> plants) {
                 this.state = ZombieState.ATTACK;
             }
 
-            // 2. 对植物造成持续伤害 (扣血)
-            plant.takeDamage(this.attackPower);
+                // 2. 按固定节奏对植物造成伤害
+                bite(plant);
 
             // 遇到第一个相撞的植物后即停止寻找
             break;
@@ -156,19 +231,38 @@ public void checkPlantCollision(java.util.List<Plant> plants) {
 }
 
     /**
+     * 咬一口：每 BITE_INTERVAL_MS 毫秒咬一次。
+     * 伤害 = 植物最大血量 / 12，保证任何植物都是 6 秒被吃完。
+     */
+    private void bite(Plant plant) {
+        long now = System.currentTimeMillis();
+        if (biteTimer != 0 && now - biteTimer < BITE_INTERVAL_MS) {
+            return; // 还没到下一口
+        }
+
+        int biteCount = EAT_DURATION_MS / BITE_INTERVAL_MS; // 12 口
+        int maxHp = Math.max(1, plant.getMaxHp());
+        // 向上取整，避免出现 0 伤害
+        int damage = Math.max(1, (maxHp + biteCount - 1) / biteCount);
+
+        plant.takeDamage(damage);
+        biteTimer = now;
+    }
+
+    /**
      * 僵尸受到伤害逻辑
      */
     public void takeDamage(int damage) {
-        if (!alive || state == ZombieState.DIE || state == ZombieState.BOOM_DIE) return;
+        if (!isTargetable()) return;
 
         this.hp -= damage;
 
         // 临界血量判断：触发掉头逻辑 (例如 HP <= 90 时掉头)
-        if (this.hp <= 90 && !isHeadDropped && lostHeadGif != null) {
+        if (this.hp <= 90 && !isHeadDropped && headDropFrames != null) {
             isHeadDropped = true;
             headDropX = this.x + 30; // 记录掉头位置
             headDropY = this.y;
-            headDropTimer = 60;      // 掉落的头显示约 1 秒
+            headDropTimer = HEAD_DROP_FRAMES; // 掉落的头显示约 1 秒
 
             // 切换状态为无头状态
             if (state == ZombieState.ATTACK) {
@@ -182,6 +276,7 @@ public void checkPlantCollision(java.util.List<Plant> plants) {
         if (this.hp <= 0) {
             this.hp = 0;
             this.state = ZombieState.DIE;
+            this.deathFrames = DEATH_ANIM_FRAMES;
         }
     }
 
@@ -189,8 +284,44 @@ public void checkPlantCollision(java.util.List<Plant> plants) {
      * 被樱桃炸弹等大招击中：直接触发统一的爆炸死亡特效
      */
     public void takeBoomDamage() {
+        if (!isTargetable()) return;
         this.hp = 0;
         this.state = ZombieState.BOOM_DIE;
+        this.deathFrames = DEATH_ANIM_FRAMES;
+    }
+
+    /**
+     * 被小推车碾过：立即清场
+     */
+    public void killByLawnMower() {
+        if (!isTargetable()) return;
+        this.hp = 0;
+        this.alive = false;
+    }
+
+    /**
+     * 是否还能被攻击 / 会被小推车触发（死亡动画期间不算）
+     */
+    public boolean isTargetable() {
+        return alive && hp > 0 && state != ZombieState.DIE && state != ZombieState.BOOM_DIE;
+    }
+
+    /**
+     * 死亡动画期间仍然需要绘制，所以重写存活判断
+     */
+    @Override
+    public boolean isAlive() {
+        if (state == ZombieState.DIE || state == ZombieState.BOOM_DIE) {
+            return deathFrames > 0;
+        }
+        return alive && hp > 0;
+    }
+
+    /**
+     * 可见身体左边缘的 X 坐标（素材左侧有大量透明留白）
+     */
+    public int getBodyX() {
+        return x + BODY_OFFSET_X;
     }
 
     /**
@@ -199,26 +330,86 @@ public void checkPlantCollision(java.util.List<Plant> plants) {
     @Override
     public void draw(Graphics2D g2, Component observer) {
         // 1. 绘制僵尸身体
-        super.draw(g2, observer);
+        if (currentImage != null) {
+            g2.drawImage(currentImage, x, y, width, height, observer);
+        }
 
-        // 2. 如果刚才触发了掉头，并且掉落的头还在倒计时内，单独绘制掉落的头特效
-        if (isHeadDropped && headDropTimer > 0 && lostHeadGif != null) {
-            g2.drawImage(lostHeadGif, headDropX, headDropY, 80, 80, observer);
+        // 2. 掉头时手动逐帧播放掉落的头（直接画动图 GIF 会出现灰色残影）
+        if (isHeadDropped && headDropTimer > 0 && headDropFrames != null && headDropFrames.length > 0) {
+            int elapsed = HEAD_DROP_FRAMES - headDropTimer; // 已经播放了多少帧
+            int index = Math.min(headDropFrames.length - 1,
+                    elapsed * headDropFrames.length / HEAD_DROP_FRAMES);
+
+            // 每一帧的"画布"尺寸不同（头会边转边飞），统一按素材原始比例缩放，
+            // 这样掉落的头和长在身体上的头是一样大的
+            Image head = headDropFrames[index];
+            int headW = (int) Math.round(head.getWidth(null) * HEAD_DROP_SCALE);
+            int headH = (int) Math.round(head.getHeight(null) * HEAD_DROP_SCALE);
+            g2.drawImage(head, headDropX, headDropY, headW, headH, observer);
         }
     }
-protected int row; // 僵尸所在的草坪行数 (0 - 4)
+
+    /**
+     * 逐帧读取 GIF，并按帧偏移画到统一大小的透明画布上。
+     * 直接 drawImage 一个动图 GIF 时，Java 会把帧与帧之间的背景填成灰色，
+     * 于是僵尸旁边就出现一块"还没消除的灰色阴影"。手动取帧即可彻底避免。
+     */
+    protected Image[] loadGifFrames(String path) {
+        try (InputStream is = getClass().getResourceAsStream(path);
+             ImageInputStream iis = ImageIO.createImageInputStream(is)) {
+
+            ImageReader reader = ImageIO.getImageReaders(iis).next();
+            reader.setInput(iis, false, false);
+
+            int count = reader.getNumImages(true);
+            BufferedImage[] raw = new BufferedImage[count];
+            int[] left = new int[count];
+            int[] top = new int[count];
+            int canvasW = 0, canvasH = 0;
+
+            // 第 1 步：读取每一帧原图，并记录它在 GIF 画布中的偏移
+            for (int i = 0; i < count; i++) {
+                raw[i] = reader.read(i);
+                IIOMetadataNode root = (IIOMetadataNode) reader.getImageMetadata(i)
+                        .getAsTree("javax_imageio_gif_image_1.0");
+                NodeList list = root.getElementsByTagName("ImageDescriptor");
+                if (list.getLength() > 0) {
+                    Element d = (Element) list.item(0);
+                    left[i] = Integer.parseInt(d.getAttribute("imageLeftPosition"));
+                    top[i] = Integer.parseInt(d.getAttribute("imageTopPosition"));
+                }
+                canvasW = Math.max(canvasW, left[i] + raw[i].getWidth());
+                canvasH = Math.max(canvasH, top[i] + raw[i].getHeight());
+            }
+
+            // 第 2 步：把每帧画到同样大小的透明画布上，保证播放时不跳动
+            Image[] frames = new Image[count];
+            for (int i = 0; i < count; i++) {
+                BufferedImage canvas = new BufferedImage(canvasW, canvasH, BufferedImage.TYPE_INT_ARGB);
+                Graphics2D g = canvas.createGraphics();
+                g.drawImage(raw[i], left[i], top[i], null);
+                g.dispose();
+                frames[i] = canvas;
+            }
+
+            reader.dispose();
+            return frames;
+        } catch (Exception e) {
+            System.err.println(path + " 逐帧读取失败！");
+            e.printStackTrace();
+            return null;
+        }
+    }
 
     // Getters & Setters ...
     public ZombieState getState() { return state; }
     public void setState(ZombieState state) { this.state = state; }
 
-   public void setRow(int row) {
-    this.row = row;
-}
-    
-    // --- 补上缺失的 Getter 和 Setter 方法 ---
+    public void setRow(int i) {
+        this.row = i;
+    }
+
     public int getRow() {
         return row;
     }
-   
 }

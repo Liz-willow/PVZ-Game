@@ -8,7 +8,8 @@ import java.awt.Image;
 public abstract class GameObject {
     protected int x, y;          // 屏幕坐标
     protected int width, height;  // 宽高
-    protected int hp;             // 生命值
+    protected int hp;             // 当前生命值
+    protected int maxHp;          // 初始生命值（用于计算“被吃掉需要多久”）
     protected boolean alive = true;
     protected Image currentImage;        // 对应的渲染图片
 
@@ -18,6 +19,7 @@ public abstract class GameObject {
         this.width = width;
         this.height = height;
         this.hp = hp;
+        this.maxHp = hp;
     }
 
     // 每个游戏对象需要实现的每一帧数据更新逻辑
@@ -44,4 +46,6 @@ public abstract class GameObject {
   
     public int getWidth() { return width; }
     public int getHeight() { return height; }
+    public int getHp() { return hp; }
+    public int getMaxHp() { return maxHp; }
 }

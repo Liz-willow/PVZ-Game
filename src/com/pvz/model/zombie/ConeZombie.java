@@ -1,14 +1,16 @@
-package com.pvz.model;
+package com.pvz.model.zombie;
 
 import javax.swing.ImageIcon;
 
+import com.pvz.model.Zombie;
+
 public class ConeZombie extends Zombie {
-    private int armorHp = 370;             // 路障防具血量
+    private int armorHp = 100;             // 路障防具血量
     private boolean isArmorBroken = false; // 是否已破防
 
     public ConeZombie(int x, int y) {
-        // 总血量 = 防具血量(370) + 本体血量(270)
-        super(x, y, 120, 120, 640);
+        // 总血量 = 防具血量(100) + 本体血量(200)
+        super(x, y, 300);
         loadResources();
         this.currentImage = walkGif;
     }
@@ -23,7 +25,7 @@ public class ConeZombie extends Zombie {
             // 破防前的掉头使用普通僵尸素材
             String usualPath = "/com/pvz/zombie/UsualZombie/";
             this.dieGif = new ImageIcon(getClass().getResource(usualPath + "ZombieDie.gif")).getImage();
-            this.lostHeadGif = new ImageIcon(getClass().getResource(usualPath + "ZombieHead_Drop.gif")).getImage();
+            this.headDropFrames = loadGifFrames(usualPath + "ZombieHead_Drop.gif");
             this.lostHeadWalkGif = new ImageIcon(getClass().getResource(usualPath + "ZombieLostHead_Moving.gif")).getImage();
             this.lostHeadAttackGif = new ImageIcon(getClass().getResource(usualPath + "ZombieLostHead_Attack.gif")).getImage();
         } catch (Exception e) {
@@ -39,7 +41,7 @@ public class ConeZombie extends Zombie {
             if (armorHp <= 0) {
                 // 防具破碎，变身为普通僵尸！
                 isArmorBroken = true;
-                this.hp = 270;
+                this.hp = 200;
                 transformToUsualZombieResources();
             }
         } else {
