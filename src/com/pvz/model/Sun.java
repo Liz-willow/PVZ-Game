@@ -35,6 +35,7 @@ public class Sun {
     private double x;
     private double y;
     private final double targetY; // 落地高度
+    private final double fallSpeed; // 每帧下落像素
     private State state = State.FALLING;
     private long landTime = 0;
     private int collectTargetX, collectTargetY;
@@ -47,15 +48,24 @@ public class Sun {
      * @param targetY 落地时的 Y
      */
     public Sun(int x, int spawnY, int targetY) {
+        this(x, spawnY, targetY, FALL_SPEED);
+    }
+
+    /**
+     * @param fallSpeed 每帧下落像素。天空自然掉落的阳光从屏幕顶部落到草坪，
+     *                  用比向日葵产出的稍快一点的速度，不然要飘十几秒。
+     */
+    public Sun(int x, int spawnY, int targetY, double fallSpeed) {
         this.x = x;
         this.y = spawnY;
         this.targetY = targetY;
+        this.fallSpeed = fallSpeed;
     }
 
     public void update() {
         switch (state) {
             case FALLING:
-                y += FALL_SPEED;
+                y += fallSpeed;
                 if (y >= targetY) {
                     y = targetY;
                     state = State.RESTING;

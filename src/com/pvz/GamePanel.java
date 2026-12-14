@@ -5,9 +5,19 @@ import com.pvz.model.Pea;
 import com.pvz.model.Plant;
 import com.pvz.model.Sun;
 import com.pvz.model.Zombie;
+import com.pvz.model.plant.CherryBomb;
+import com.pvz.model.plant.Chomper;
+import com.pvz.model.plant.Garlic;
+import com.pvz.model.plant.IceShroom;
+import com.pvz.model.plant.Jalapeno;
 import com.pvz.model.plant.PeaShooter;
 import com.pvz.model.plant.SunFlower;
+import com.pvz.model.plant.TallNut;
+import com.pvz.model.plant.WallNut;
+import com.pvz.model.zombie.BalloonZombie;
 import com.pvz.model.zombie.ConeZombie;
+import com.pvz.model.zombie.FlagZombie;
+import com.pvz.model.zombie.TurtleZombie;
 import com.pvz.model.zombie.UsualZombie;
 import com.pvz.model.zombie.ScreenDoorZombie;
 
@@ -45,18 +55,34 @@ public class GamePanel extends JPanel implements Runnable {
     static final int CARD_Y = 12;
     static final int CARD_W = 55;
     static final int CARD_H = 66;
+    static final int CARD_STEP = 65;          // 卡片之间的横向间距
+    static final int CARD_BAR_W = 690;        // 顶部种子槽总宽度（9 张卡片）
     static final int SUN_CARD_X = 100;
     static final int PEA_CARD_X = 165;
+    static final int WALLNUT_CARD_X = 230;
+    static final int CHOMPER_CARD_X = 295;
+    static final int CHERRY_BOMB_CARD_X = 360;
+    static final int JALAPENO_CARD_X = 425;
+    static final int ICE_SHROOM_CARD_X = 490;
+    static final int GARLIC_CARD_X = 555;
+    static final int TALLNUT_CARD_X = 620;
 
     static final int CARD_NONE = -1;
     static final int CARD_SUNFLOWER = 0;
     static final int CARD_PEASHOOTER = 1;
+    static final int CARD_WALLNUT = 2;
+    static final int CARD_CHOMPER = 3;
+    static final int CARD_CHERRYBOMB = 4;
+    static final int CARD_JALAPENO = 5;
+    static final int CARD_ICESHROOM = 6;
+    static final int CARD_GARLIC = 7;
+    static final int CARD_TALLNUT = 8;
 
     // 阳光计数器中心点
     private static final int SUN_COUNTER_X = 55;
     private static final int SUN_COUNTER_Y = 45;
 
-    public enum GameState { MENU, DAVE_TALKING, SODDING, SINGLE_LANE, LARGE_WAVE, FULL_LAWN, GAME_OVER }
+    public enum GameState { MENU, DAVE_TALKING, SODDING, SINGLE_LANE, LARGE_WAVE, FULL_LAWN, LEVEL_SELECT, GAME_OVER }
 
     /** 主菜单里可选的难度 */
     public enum GameMode { NORMAL, HARD }
@@ -79,7 +105,9 @@ public class GamePanel extends JPanel implements Runnable {
     private static final int FULL_CELL_WIDTH = 82;
     private static final int FULL_CELL_HEIGHT = 95;
 
-    int sunCount = 150;
+    // 每局开局阳光
+    static final int START_SUN = 150;
+    int sunCount = START_SUN;
     int selectedCard = CARD_NONE; // 当前选中的卡片，-1 表示没有选中
 
     // --- 开场剧情 ---
@@ -107,6 +135,100 @@ public class GamePanel extends JPanel implements Runnable {
 
     // 一大波僵尸警示的剩余帧（约 3 秒）
     int largeWaveTimer = 0;
+
+    // 进度条：本关累计刷出的僵尸数量（分母），剩余僵尸越少绿色进度越长
+    int totalZombiesSpawned = 0;
+
+    // --- 天空自然掉落的阳光（原版里不靠向日葵也会定时从天上落）---
+    private static final long SKY_SUN_FIRST_MS = 5000;            // 开局第一颗
+    private static final long SKY_SUN_INTERVAL_MS = 9500;         // 之后的平均间隔
+    private static final long SKY_SUN_INTERVAL_JITTER_MS = 3000;  // 间隔随机浮动
+    private static final double SKY_SUN_FALL_SPEED = 1.2;         // 下落速度（像素/帧）
+    private long nextSkySunTime = 0;
+
+    // ==================== 困难模式关卡与波次（参考原版节奏） ====================
+    // 每一关都先给一段准备时间收阳光、种植物，然后一波一波放僵尸进来：
+    // 越往后波间隔越短，当前波清光后下一波提前，最后一波是旗子打头的"一大波"。
+
+    /** 一关的配置：背景、难度、波次节奏，以及这张背景对应的草坪网格 */
+    static final class LevelConfig {
+        final String bgPath;       // 草坪背景图
+        final String name;         // 关卡名
+        final String difficulty;   // 难度文字
+        final int waves;           // 总波数（最后一波是一大波）
+        final int finalWaveCount;  // 最后一波僵尸数量
+        final long baseIntervalMs; // 前期两波的间隔
+        final long minIntervalMs;  // 最短间隔
+        final int maxBalloon;      // 每波气球僵尸上限
+        final int gridStartX, gridStartY, cellW, cellH; // 这张背景的草坪网格
+        final int startSun;        // 开局阳光
+
+        LevelConfig(String bgPath, String name, String difficulty,
+                    int waves, int finalWaveCount, long baseIntervalMs, long minIntervalMs,
+                    int maxBalloon, int gridStartX, int gridStartY, int cellW, int cellH, int startSun) {
+            this.bgPath = bgPath;
+            this.name = name;
+            this.difficulty = difficulty;
+            this.waves = waves;
+            this.finalWaveCount = finalWaveCount;
+            this.baseIntervalMs = baseIntervalMs;
+            this.minIntervalMs = minIntervalMs;
+            this.maxBalloon = maxBalloon;
+            this.gridStartX = gridStartX;
+            this.gridStartY = gridStartY;
+            this.cellW = cellW;
+            this.cellH = cellH;
+            this.startSun = startSun;
+        }
+    }
+
+    /**
+     * 困难模式的 5 个关卡：背景不同、僵尸组成和波次节奏逐关加码。
+     * 整体难度比最初的设计提升了一档：现在的关卡1 = 原来的关卡2，依此类推，
+     * 关卡5 是重新设计的最难关。
+     */
+    static final LevelConfig[] HARD_LEVELS = {
+            // 关卡1：原关卡2的难度——白天前院，开始有龟壳僵尸
+            new LevelConfig("/com/pvz/set_background/background1.jpg", "白天·前院", "普通",
+                    8, 6, 21000, 14000, 0,
+                    FULL_GRID_START_X, FULL_GRID_START_Y, FULL_CELL_WIDTH, FULL_CELL_HEIGHT, 150),
+            // 关卡2：原关卡3的难度——铁门、气球开始登场
+            new LevelConfig("/com/pvz/set_background/background1.jpg", "白天·前院 II", "困难",
+                    9, 7, 20000, 13000, 1,
+                    FULL_GRID_START_X, FULL_GRID_START_Y, FULL_CELL_WIDTH, FULL_CELL_HEIGHT, 150),
+            // 关卡3：原关卡4的难度——夜晚前院，气球最多两只
+            new LevelConfig("/com/pvz/set_background/background1_night.jpg", "夜晚·前院", "很难",
+                    10, 8, 19000, 12000, 2,
+                    FULL_GRID_START_X, FULL_GRID_START_Y, FULL_CELL_WIDTH, FULL_CELL_HEIGHT, 150),
+            // 关卡4：原关卡5的难度——海底庭院，波数最多
+            new LevelConfig("/com/pvz/set_background/background2.jpg", "海底·庭院", "噩梦",
+                    12, 10, 18000, 11000, 2,
+                    258, 75, 80, 105, 150),
+            // 关卡5：新设计的最难关——雪夜屋顶，波次更密、硬僵尸比例更高、气球最多三只
+            new LevelConfig("/com/pvz/set_background/background4.jpg", "雪夜·屋顶", "地狱",
+                    14, 12, 17000, 10000, 3,
+                    164, 84, 81, 103, 150)
+    };
+
+    /** 每关开局的准备时间：收阳光、种植物，五个关卡一样长 */
+    private static final long HARD_FIRST_WAVE_MS = 25000;
+    /** 普通模式草坪铺满后，距离第一波的时间（前面单条草坪已经算过了） */
+    private static final long NORMAL_FULL_FIRST_WAVE_MS = 10000;
+    private static final long HARD_WAVE_INTERVAL_STEP_MS = 900; // 每波缩短的间隔
+    private static final long HARD_WAVE_RUSH_DELAY_MS = 4000;   // 当波清空后下一波提前到多久
+    private static final int HARD_BANNER_FRAMES = 180;          // 大波警示约 3 秒
+
+    private int hardWaveIndex = 0; // 本关已经刷出的波数
+    private long nextHardWaveTime = 0;
+    int giantWaveBannerTimer = 0;  // UI 用：困难模式"一大波僵尸"横幅剩余帧
+
+    // 最后一波清空后先在草坪上停一会儿再回关卡页，给玩家看清"已经打完了"
+    private static final int LEVEL_CLEAR_DELAY_FRAMES = 240; // 约 4 秒
+    int levelClearDelayFrames = 0; // UI 用：>0 时显示"关卡完成"
+
+    int currentLevelIndex = -1;          // 困难模式当前关卡下标（0 起）
+    final boolean[] levelCleared = new boolean[HARD_LEVELS.length]; // 已通关的关卡
+    int levelHover = GamePanel_UI.LEVEL_HIT_NONE; // 关卡选择页面里鼠标指向的关卡
 
     private final GamePanel_UI ui;
     private Thread gameThread;
@@ -137,6 +259,13 @@ public class GamePanel extends JPanel implements Runnable {
                             menuHover == GamePanel_UI.HOVER_NONE ? Cursor.DEFAULT_CURSOR : Cursor.HAND_CURSOR));
                     return;
                 }
+                // 关卡选择页：指向关卡或返回按钮时变小手
+                if (currentState == GameState.LEVEL_SELECT) {
+                    levelHover = ui.levelSelectHitTest(e.getX(), e.getY());
+                    setCursor(Cursor.getPredefinedCursor(
+                            levelHover == GamePanel_UI.LEVEL_HIT_NONE ? Cursor.DEFAULT_CURSOR : Cursor.HAND_CURSOR));
+                    return;
+                }
                 // 鼠标悬停在阳光上时变成小手
                 setCursor(Cursor.getPredefinedCursor(
                         isOverSun(e.getX(), e.getY()) ? Cursor.HAND_CURSOR : Cursor.DEFAULT_CURSOR));
@@ -151,6 +280,7 @@ public class GamePanel extends JPanel implements Runnable {
         // 小推车：停在测试行左侧、草坪边缘
         mowers.add(new LawnMower(lawnLeftX() - 78, laneBottomFor(TEST_ROW) - 57,
                 TEST_ROW, SCREEN_WIDTH + 100));
+        resetSkySunTimer();
         spawnFirstWaveZombies();
     }
     //简单模式：第一批僵尸
@@ -174,6 +304,7 @@ public class GamePanel extends JPanel implements Runnable {
             z.startWaiting(waitFrames);
             zombies.add(z);
         }
+        totalZombiesSpawned += 2;
     }
 
     /** 戴夫讲完话：草卷从草坪左边开始铺 */
@@ -182,13 +313,290 @@ public class GamePanel extends JPanel implements Runnable {
         sodRollX = GRID_START_X;
     }
 
-    /** 困难模式：跳过铺草坪演出，直接草坪铺满开始（波次内容后续再写） */
-    private void startFullLawn() {
+    /** 进入关卡选择页（开局选关 / 打完一关后回到这里） */
+    private void enterLevelSelect() {
+        currentState = GameState.LEVEL_SELECT;
+        selectedCard = CARD_NONE;
+        levelHover = GamePanel_UI.LEVEL_HIT_NONE;
+        levelClearDelayFrames = 0;
+    }
+
+    /**
+     * 开始困难模式的第 idx 关：清空上一关残留的植物、僵尸、阳光，
+     * 直接把草坪铺满（不走戴夫对话），按这一关的背景网格摆好小推车，开始波次倒计时。
+     */
+    private void startHardLevel(int idx) {
+        if (idx < 0 || idx >= HARD_LEVELS.length) return;
+        currentLevelIndex = idx;
+        LevelConfig cfg = HARD_LEVELS[idx];
+        resetBattleWorld(cfg.startSun);
+
         currentState = GameState.FULL_LAWN;
         for (int row = 0; row < GRID_ROWS; row++) {
             mowers.add(new LawnMower(lawnLeftX() - 78, laneBottomFor(row) - 57,
                     row, SCREEN_WIDTH + 100));
         }
+        resetSkySunTimer();
+        startHardWaves();
+    }
+
+    /**
+     * 开新一局前把上一局残留的东西全部清干净：
+     * 植物、僵尸、豌豆、阳光、小推车、选中卡片、阳光数、各类计时器。
+     * 困难模式选关和普通模式开局（戴夫讲话前）都会调用它。
+     */
+    private void resetBattleWorld(int startSun) {
+        plants.clear();
+        zombies.clear();
+        peas.clear();
+        suns.clear();
+        mowers.clear();
+        selectedCard = CARD_NONE;
+        sunCount = startSun;
+        totalZombiesSpawned = 0;
+        gameOverFrame = 0;
+        largeWaveTimer = 0;
+        hardWaveIndex = 0;
+        giantWaveBannerTimer = 0;
+        levelClearDelayFrames = 0;
+        nextHardWaveTime = 0;
+        ui.resetProgressBar();
+    }
+
+    // ==================== 困难模式波次 ====================
+
+    /** 当前关卡配置，非困难模式 / 还没选关时返回 null */
+    private LevelConfig hardLevel() {
+        if (selectedMode == GameMode.HARD
+                && currentLevelIndex >= 0 && currentLevelIndex < HARD_LEVELS.length) {
+            return HARD_LEVELS[currentLevelIndex];
+        }
+        return null;
+    }
+
+    /**
+     * 当前生效的波次配置：
+     * 困难模式用所选关卡；普通模式的满屏草坪保持原本"关卡2"的强度（即现在的关卡1）。
+     */
+    private LevelConfig waveConfig() {
+        if (selectedMode == GameMode.HARD) return hardLevel();
+        if (selectedMode == GameMode.NORMAL && currentState == GameState.FULL_LAWN) {
+            return HARD_LEVELS[0];
+        }
+        return null;
+    }
+
+    /** 波次按哪一关的僵尸组成来刷（普通模式满屏草坪 = 现在的关卡1） */
+    private int waveLevelIndex() {
+        return selectedMode == GameMode.HARD ? currentLevelIndex : 0;
+    }
+
+    /** 大蒜要把僵尸推到相邻行，只有草坪铺满（多行）时才能用 */
+    boolean isGarlicUsable() {
+        return isFullLawnState();
+    }
+
+    /** 困难模式开局：先给一段准备时间再放第一波进来 */
+    private void startHardWaves() {
+        startWaves(HARD_FIRST_WAVE_MS);
+    }
+
+    /** 波次计时归零，firstDelayMs 之后开始第一波 */
+    private void startWaves(long firstDelayMs) {
+        hardWaveIndex = 0;
+        giantWaveBannerTimer = 0;
+        nextHardWaveTime = System.currentTimeMillis() + firstDelayMs;
+    }
+
+    /** 每帧推进波次计时，到点就刷下一波 */
+    private void updateHardWaves() {
+        if (giantWaveBannerTimer > 0) {
+            giantWaveBannerTimer--;
+        }
+        LevelConfig cfg = waveConfig();
+        if (cfg == null || hardWaveIndex >= cfg.waves) return;
+
+        long now = System.currentTimeMillis();
+        if (now < nextHardWaveTime) {
+            // 这一波已经清干净：下一波提前杀到（原版里清得快，下一波来得也快）
+            // 开局准备时间不参与加速，否则第一波会提前闯进来
+            boolean cleared = hardWaveIndex > 0 && !hasTargetableZombie();
+            if (cleared && now < nextHardWaveTime - HARD_WAVE_RUSH_DELAY_MS) {
+                nextHardWaveTime = now + HARD_WAVE_RUSH_DELAY_MS;
+            }
+            return;
+        }
+
+        hardWaveIndex++;
+        spawnHardWave(hardWaveIndex);
+        nextHardWaveTime = now + hardWaveIntervalFor(hardWaveIndex);
+    }
+
+    /** 两波之间的间隔：越往后越短，再带一点随机 */
+    private long hardWaveIntervalFor(int wave) {
+        LevelConfig cfg = waveConfig();
+        if (cfg == null) return HARD_FIRST_WAVE_MS;
+        long base = cfg.baseIntervalMs - wave * HARD_WAVE_INTERVAL_STEP_MS;
+        base = Math.max(cfg.minIntervalMs, base);
+        return base + (long) (Math.random() * 3000);
+    }
+
+    /**
+     * 刷出一波僵尸。
+     * 前几波只有普通/路障僵尸，之后逐步加入龟壳、铁门、气球；
+     * 最后一波是"一大波"：旗子僵尸打头，全行铺开，同时弹出警示横幅。
+     */
+    private void spawnHardWave(int wave) {
+        LevelConfig cfg = waveConfig();
+        if (cfg == null) return;
+
+        boolean finalWave = wave >= cfg.waves;
+        // 1、1、1、2、2、2、3、3、3……，最后一波按关卡配置来
+        int count = finalWave ? cfg.finalWaveCount : 1 + (wave - 1) / 3;
+
+        if (finalWave) {
+            giantWaveBannerTimer = HARD_BANNER_FRAMES;
+        }
+
+        // 从草坪右缘外侧走进来
+        int lawnRight = gridX() + GRID_COLS * gridCellW();
+        int baseX = Math.max(lawnRight + 30, SCREEN_WIDTH - 380);
+        int balloons = 0;
+
+        for (int i = 0; i < count; i++) {
+            int row = finalWave ? (i % GRID_ROWS) : (int) (Math.random() * GRID_ROWS);
+            int spawnX = baseX + (i % 3) * 45;
+
+            Zombie z;
+            if (finalWave && i == 0) {
+                z = new FlagZombie(spawnX, zombieSpawnYFor(row));
+            } else if (wave >= 4 && balloons < cfg.maxBalloon && Math.random() < 0.18) {
+                z = new BalloonZombie(spawnX, zombieSpawnYFor(row));
+                balloons++;
+            } else {
+                z = groundZombieForWave(waveLevelIndex(), wave, spawnX, row);
+            }
+
+            z.setRow(row);
+            // 同一波里依次隔开一点走进来，别齐刷刷叠成一坨
+            z.startWaiting(i * 15 + (int) (Math.random() * 15));
+            zombies.add(z);
+        }
+        totalZombiesSpawned += count;
+    }
+
+    /** 按关卡和波数挑地面僵尸：关卡越高、波数越靠后，出现的僵尸越硬 */
+    private Zombie groundZombieForWave(int levelIdx, int wave, int spawnX, int row) {
+        double r = Math.random();
+        switch (levelIdx) {
+            case 0: // 关卡1（原关卡2）：路障为主，偶尔龟壳
+                if (wave >= 3 && r < 0.15) return new TurtleZombie(spawnX, zombieSpawnYFor(row));
+                if (wave >= 2 && r < 0.55) return new ConeZombie(spawnX, zombieSpawnYFor(row));
+                return new UsualZombie(spawnX, zombieSpawnYFor(row));
+            case 1: // 关卡2（原关卡3）：铁门、龟壳、路障混编
+                if (r < 0.15) return new ScreenDoorZombie(spawnX, zombieSpawnYFor(row));
+                if (r < 0.35) return new TurtleZombie(spawnX, zombieSpawnYFor(row));
+                if (r < 0.70) return new ConeZombie(spawnX, zombieSpawnYFor(row));
+                return new UsualZombie(spawnX, zombieSpawnYFor(row));
+            case 2: // 关卡3（原关卡4）：硬骨头更多
+                if (r < 0.25) return new ScreenDoorZombie(spawnX, zombieSpawnYFor(row));
+                if (r < 0.50) return new TurtleZombie(spawnX, zombieSpawnYFor(row));
+                if (r < 0.80) return new ConeZombie(spawnX, zombieSpawnYFor(row));
+                return new UsualZombie(spawnX, zombieSpawnYFor(row));
+            case 3: // 关卡4（原关卡5）：几乎全是硬僵尸
+                if (r < 0.20) return new ScreenDoorZombie(spawnX, zombieSpawnYFor(row));
+                if (r < 0.45) return new TurtleZombie(spawnX, zombieSpawnYFor(row));
+                if (r < 0.75) return new ConeZombie(spawnX, zombieSpawnYFor(row));
+                return new UsualZombie(spawnX, zombieSpawnYFor(row));
+            default: // 关卡5：铁门和龟壳过半，普通僵尸只是点缀
+                if (r < 0.25) return new ScreenDoorZombie(spawnX, zombieSpawnYFor(row));
+                if (r < 0.60) return new TurtleZombie(spawnX, zombieSpawnYFor(row));
+                if (r < 0.90) return new ConeZombie(spawnX, zombieSpawnYFor(row));
+                return new UsualZombie(spawnX, zombieSpawnYFor(row));
+        }
+    }
+
+    /** 场上还有能被攻击的僵尸吗（死亡动画中的不算） */
+    private boolean hasTargetableZombie() {
+        for (Zombie z : zombies) {
+            if (z.isTargetable()) return true;
+        }
+        return false;
+    }
+
+    /** 进度条进度 0~1：困难模式按波次推进，普通模式把单条草坪算作第一段 */
+    double progressRatio() {
+        LevelConfig cfg = hardLevel();
+        if (cfg != null) {
+            double p = (double) hardWaveIndex / cfg.waves;
+            return Math.max(0.0, Math.min(1.0, p));
+        }
+        if (selectedMode == GameMode.NORMAL) {
+            LevelConfig lv = HARD_LEVELS[0];
+            double introPart;
+            if (currentState == GameState.SINGLE_LANE || currentState == GameState.LARGE_WAVE) {
+                // 单条草坪：按这两只僵尸清掉的比例算，清完正好是第一段
+                int total = Math.max(1, totalZombiesSpawned);
+                int remaining = 0;
+                for (Zombie z : zombies) {
+                    if (z.isTargetable()) remaining++;
+                }
+                introPart = 1.0 - (double) remaining / total;
+            } else {
+                introPart = 1.0;
+            }
+            double p = (introPart + hardWaveIndex) / (1.0 + lv.waves);
+            return Math.max(0.0, Math.min(1.0, p));
+        }
+        if (totalZombiesSpawned <= 0) return 0;
+        int remaining = 0;
+        for (Zombie z : zombies) {
+            if (z.isTargetable()) remaining++;
+        }
+        double p = 1.0 - (double) remaining / totalZombiesSpawned;
+        return Math.max(0.0, Math.min(1.0, p));
+    }
+
+    // ==================== 天空自然掉落的阳光 ====================
+
+    /** 进入战斗时重新开始计时 */
+    private void resetSkySunTimer() {
+        nextSkySunTime = System.currentTimeMillis() + SKY_SUN_FIRST_MS;
+    }
+
+    /**
+     * 原版里草坪上方每隔十来秒就会自然飘下一颗阳光（和向日葵无关），
+     * 这里按同样节奏做：x 落在草坪范围内随机，落点是草坪上随机的一片草地，
+     * 从屏幕顶部慢慢飘下来，落地后停留几秒没被点掉就消失。
+     */
+    private void updateSkySun() {
+        long now = System.currentTimeMillis();
+        if (nextSkySunTime == 0) {
+            resetSkySunTimer();
+            return;
+        }
+        if (now < nextSkySunTime) return;
+
+        // 下一颗的间隔带点随机，别让节奏太机械
+        nextSkySunTime = now + SKY_SUN_INTERVAL_MS
+                + (long) (Math.random() * SKY_SUN_INTERVAL_JITTER_MS);
+
+        boolean fullLawn = isFullLawnState();
+        int gridW = GRID_COLS * gridCellW();
+        int sunX = gridX() + (int) (Math.random() * Math.max(1, gridW - Sun.SIZE));
+
+        // 落点：满屏草坪在 5 行里随机；单条草坪只落在测试行那条草带上
+        int landY;
+        if (fullLawn) {
+            int lawnTop = gridY();
+            int lawnH = GRID_ROWS * gridCellH();
+            landY = lawnTop + (int) (Math.random() * Math.max(1, lawnH - Sun.SIZE));
+        } else {
+            int laneTop = cellY(TEST_ROW);
+            landY = laneTop + (int) (Math.random() * Math.max(1, CELL_HEIGHT - Sun.SIZE));
+        }
+
+        suns.add(new Sun(sunX, -Sun.SIZE, landY, SKY_SUN_FALL_SPEED));
     }
 
     /**
@@ -211,6 +619,31 @@ public class GamePanel extends JPanel implements Runnable {
         }
     }
 
+    /**
+     * 右上角进度条显示的关卡号：
+     * 困难模式显示当前选的关卡（关卡1~5）；
+     * 单条草坪 / 一大波警示 = 关卡 0；普通模式满屏草坪 = 关卡 1。
+     */
+    int currentLevel() {
+        LevelConfig cfg = hardLevel();
+        if (cfg != null && (currentState == GameState.FULL_LAWN || currentState == GameState.LEVEL_SELECT)) {
+            return currentLevelIndex + 1;
+        }
+        if (currentState == GameState.SINGLE_LANE || currentState == GameState.LARGE_WAVE) {
+            return 0;
+        }
+        return 1;
+    }
+
+    /** 当前应该用哪张草坪背景图（关卡选择页和结算页不画草坪） */
+    String currentLawnBgPath() {
+        LevelConfig cfg = hardLevel();
+        if (cfg != null && currentState == GameState.FULL_LAWN) {
+            return cfg.bgPath;
+        }
+        return "/com/pvz/set_background/background1.jpg";
+    }
+
 /*设置行数和列数的间距
  */
     /** 第 col 列的左边界 X */
@@ -228,20 +661,50 @@ public class GamePanel extends JPanel implements Runnable {
         return cellY(row) + CELL_HEIGHT;
     }
 
-    // ==================== 按当前模式取网格（困难模式用 FULL_ 这套） ====================
+    // ==================== 按当前模式/关卡取网格 ====================
+    // 困难模式每关的背景草地位置不一样，网格参数跟着关卡配置走；
+    // 普通模式仍然用 FULL_GRID_* 和单条草坪的常量。
+
+    private boolean isFullLawnState() {
+        return currentState == GameState.FULL_LAWN || currentState == GameState.LARGE_WAVE;
+    }
+
+    /** 当前网格左边界 X */
+    private int gridX() {
+        LevelConfig cfg = hardLevel();
+        if (cfg != null && currentState == GameState.FULL_LAWN) return cfg.gridStartX;
+        return isFullLawnState() ? FULL_GRID_START_X : GRID_START_X;
+    }
+
+    /** 当前网格上边界 Y */
+    private int gridY() {
+        LevelConfig cfg = hardLevel();
+        if (cfg != null && currentState == GameState.FULL_LAWN) return cfg.gridStartY;
+        return isFullLawnState() ? FULL_GRID_START_Y : GRID_START_Y;
+    }
+
+    /** 当前网格单格宽 */
+    private int gridCellW() {
+        LevelConfig cfg = hardLevel();
+        if (cfg != null && currentState == GameState.FULL_LAWN) return cfg.cellW;
+        return isFullLawnState() ? FULL_CELL_WIDTH : CELL_WIDTH;
+    }
+
+    /** 当前网格单格高 */
+    private int gridCellH() {
+        LevelConfig cfg = hardLevel();
+        if (cfg != null && currentState == GameState.FULL_LAWN) return cfg.cellH;
+        return isFullLawnState() ? FULL_CELL_HEIGHT : CELL_HEIGHT;
+    }
 
     /** 草坪左边界 X，也是僵尸"到家门"的判定线 */
     private int lawnLeftX() {
-        return (currentState == GameState.FULL_LAWN || currentState == GameState.LARGE_WAVE)
-                ? FULL_GRID_START_X : GRID_START_X;
+        return gridX();
     }
 
     /** 第 row 行的下边界 Y */
     private int laneBottomFor(int row) {
-        if (currentState == GameState.FULL_LAWN || currentState == GameState.LARGE_WAVE) {
-            return FULL_GRID_START_Y + (row + 1) * FULL_CELL_HEIGHT;
-        }
-        return laneBottom(row);
+        return gridY() + (row + 1) * gridCellH();
     }
 
     /** 让僵尸的脚踩在当前模式这条行的底边上 */
@@ -260,7 +723,7 @@ public class GamePanel extends JPanel implements Runnable {
             dialogueIndex++;
             if (dialogueIndex >= daveDialogues.length) {
                 if (selectedMode == GameMode.HARD) {
-                    startFullLawn();
+                    enterLevelSelect();
                 } else {
                     startSodRoll();
                 }
@@ -271,6 +734,26 @@ public class GamePanel extends JPanel implements Runnable {
             return; // 铺草坪演出期间不响应点击
         }
 
+        // --- 关卡选择页：点关卡开始 / 点返回回主菜单 ---
+        if (currentState == GameState.LEVEL_SELECT) {
+            int hit = ui.levelSelectHitTest(mouseX, mouseY);
+            if (hit == GamePanel_UI.LEVEL_HIT_BACK) {
+                currentState = GameState.MENU;
+                menuHover = GamePanel_UI.HOVER_NONE;
+            } else if (hit >= 0) {
+                startHardLevel(hit);
+            }
+            return;
+        }
+
+        // --- 结算画面：点一下回关卡选择（困难模式）/ 留在原地（普通模式暂无） ---
+        if (currentState == GameState.GAME_OVER) {
+            if (selectedMode == GameMode.HARD) {
+                enterLevelSelect();
+            }
+            return;
+        }
+
         // 0. 优先收集阳光
         for (int i = suns.size() - 1; i >= 0; i--) {
             if (suns.get(i).contains(mouseX, mouseY)) {
@@ -279,43 +762,41 @@ public class GamePanel extends JPanel implements Runnable {
             }
         }
 
-        // 1. 点击顶部卡片槽
-        if (mouseY >= CARD_Y && mouseY <= CARD_Y + CARD_H) {
-            if (mouseX >= SUN_CARD_X && mouseX <= SUN_CARD_X + CARD_W) {
-                toggleCard(CARD_SUNFLOWER, SunFlower.COST);
-                return;
+        // 1. 点击顶部卡片槽（卡片按等间距排列，直接算出第几张）
+        if (mouseY >= CARD_Y && mouseY <= CARD_Y + CARD_H && mouseX >= SUN_CARD_X) {
+            int offset = mouseX - SUN_CARD_X;
+            if (offset % CARD_STEP <= CARD_W) {
+                int card = offset / CARD_STEP;
+                if (card >= 0 && card <= CARD_TALLNUT) {
+                    toggleCard(card);
+                }
             }
-            if (mouseX >= PEA_CARD_X && mouseX <= PEA_CARD_X + CARD_W) {
-                toggleCard(CARD_PEASHOOTER, PeaShooter.COST);
-                return;
-            }
+            return;
         }
 
         // 2. 如果已选中卡片，点击草坪网格进行种植
         if (selectedCard != CARD_NONE) {
-            boolean fullLawn = (currentState == GameState.FULL_LAWN || currentState == GameState.LARGE_WAVE);
-            int gridX = fullLawn ? FULL_GRID_START_X : GRID_START_X;
-            int gridY = fullLawn ? FULL_GRID_START_Y : GRID_START_Y;
-            int cellW = fullLawn ? FULL_CELL_WIDTH : CELL_WIDTH;
-            int cellH = fullLawn ? FULL_CELL_HEIGHT : CELL_HEIGHT;
+            boolean fullLawn = isFullLawnState();
+            int gx = gridX();
+            int gy = gridY();
+            int cw = gridCellW();
+            int ch = gridCellH();
 
-            int col = (mouseX - gridX) / cellW;
-            int row = (mouseY - gridY) / cellH;
+            int col = (mouseX - gx) / cw;
+            int row = (mouseY - gy) / ch;
 
             // 单条草坪只开放测试行；草坪铺满后 5 行都能种
             boolean rowAllowed = fullLawn ? (row >= 0 && row < GRID_ROWS) : (row == TEST_ROW);
             if (rowAllowed && col >= 0 && col < GRID_COLS && !isCellOccupied(row, col)) {
                 // 植物比格子略宽，居中摆放，左右各溢出一点
-                int plantX = gridX + col * cellW + (cellW - Plant.DRAW_SIZE) / 2;
-                int plantY = gridY + row * cellH + (cellH - Plant.DRAW_SIZE) / 2;
+                int plantX = gx + col * cw + (cw - Plant.DRAW_SIZE) / 2;
+                int plantY = gy + row * ch + (ch - Plant.DRAW_SIZE) / 2;
 
-                if (selectedCard == CARD_SUNFLOWER && sunCount >= SunFlower.COST) {
-                    plants.add(new SunFlower(plantX, plantY, row, col));
-                    sunCount -= SunFlower.COST;
-                    selectedCard = CARD_NONE;
-                } else if (selectedCard == CARD_PEASHOOTER && sunCount >= PeaShooter.COST) {
-                    plants.add(new PeaShooter(plantX, plantY, row, col));
-                    sunCount -= PeaShooter.COST;
+                int cost = costOf(selectedCard);
+                Plant newPlant = createPlant(selectedCard, plantX, plantY, row, col);
+                if (newPlant != null && sunCount >= cost) {
+                    plants.add(newPlant);
+                    sunCount -= cost;
                     selectedCard = CARD_NONE;
                 }
             }
@@ -339,18 +820,64 @@ public class GamePanel extends JPanel implements Runnable {
                 modeToastTimer = MODE_TOAST_FRAMES; // 请先选择一种模式
                 return;
             }
-            currentState = GameState.DAVE_TALKING;
-            dialogueIndex = 0;
+            if (selectedMode == GameMode.HARD) {
+                // 困难模式：先进关卡选择页，选好关直接满屏草坪开打
+                enterLevelSelect();
+            } else {
+                // 普通模式：从头开始，先把上一局（可能是困难模式）的植物和阳光清掉，
+                // 再让戴夫把开场白讲完、重新铺草坪
+                currentLevelIndex = -1;
+                resetBattleWorld(START_SUN);
+                currentState = GameState.DAVE_TALKING;
+                dialogueIndex = 0;
+            }
         }
     }
 
     /** 点卡片：够阳光才能选中，再点一次取消选中 */
-    private void toggleCard(int card, int cost) {
-        if (sunCount < cost) {
+    private void toggleCard(int card) {
+        // 大蒜靠把僵尸推到相邻行生效，单条草坪无处可推，直接不让选
+        if (card == CARD_GARLIC && !isGarlicUsable()) {
+            selectedCard = CARD_NONE;
+            return;
+        }
+        if (sunCount < costOf(card)) {
             selectedCard = CARD_NONE;
             return;
         }
         selectedCard = (selectedCard == card) ? CARD_NONE : card;
+    }
+
+    /** 每种卡片的种植价格 */
+    private int costOf(int card) {
+        switch (card) {
+            case CARD_SUNFLOWER: return SunFlower.COST;
+            case CARD_PEASHOOTER: return PeaShooter.COST;
+            case CARD_WALLNUT: return WallNut.COST;
+            case CARD_CHOMPER: return Chomper.COST;
+            case CARD_CHERRYBOMB: return CherryBomb.COST;
+            case CARD_JALAPENO: return Jalapeno.COST;
+            case CARD_ICESHROOM: return IceShroom.COST;
+            case CARD_GARLIC: return Garlic.COST;
+            case CARD_TALLNUT: return TallNut.COST;
+            default: return Integer.MAX_VALUE;
+        }
+    }
+
+    /** 按卡片编号创建对应植物 */
+    private Plant createPlant(int card, int x, int y, int row, int col) {
+        switch (card) {
+            case CARD_SUNFLOWER: return new SunFlower(x, y, row, col);
+            case CARD_PEASHOOTER: return new PeaShooter(x, y, row, col);
+            case CARD_WALLNUT: return new WallNut(x, y, row, col);
+            case CARD_CHOMPER: return new Chomper(x, y, row, col);
+            case CARD_CHERRYBOMB: return new CherryBomb(x, y, row, col);
+            case CARD_JALAPENO: return new Jalapeno(x, y, row, col);
+            case CARD_ICESHROOM: return new IceShroom(x, y, row, col);
+            case CARD_GARLIC: return new Garlic(x, y, row, col);
+            case CARD_TALLNUT: return new TallNut(x, y, row, col);
+            default: return null;
+        }
     }
 
     private boolean isCellOccupied(int row, int col) {
@@ -411,6 +938,11 @@ public class GamePanel extends JPanel implements Runnable {
             return;
         }
 
+        // --- 关卡选择页：世界停住，太阳不再生产、植物不再行动 ---
+        if (currentState == GameState.LEVEL_SELECT) {
+            return;
+        }
+
         // --- 戴夫讲话期间游戏世界暂停 ---
         if (currentState == GameState.DAVE_TALKING) {
             return;
@@ -432,8 +964,18 @@ public class GamePanel extends JPanel implements Runnable {
                 largeWaveTimer--;
             } else {
                 currentState = GameState.FULL_LAWN;
+                // 草坪铺满后按"困难模式关卡2"的配置开始刷波次，给一小段准备时间
+                startWaves(NORMAL_FULL_FIRST_WAVE_MS);
             }
             // 不 return：让向日葵继续产阳光，僵尸列表为空其余逻辑空转
+        }
+
+        // 天空自然掉落的阳光：和向日葵无关，按时间自己往下飘
+        updateSkySun();
+
+        // 满屏草坪：推进波次计时（困难模式按所选关卡，普通模式按关卡2）
+        if (currentState == GameState.FULL_LAWN) {
+            updateHardWaves();
         }
 
         // 1. 更新植物状态并清理死亡植物
@@ -444,6 +986,7 @@ public class GamePanel extends JPanel implements Runnable {
                 continue;
             }
             p.update();
+            p.onTick(zombies); // 大嘴花、樱桃炸弹等需要看到僵尸的植物在这里行动
 
             // 豌豆射手：同一行有僵尸走进 SCREEN_WIDTH - 400 以内才开火
             if (p instanceof PeaShooter && hasZombieInFireRange(p.getRow())) {
@@ -468,6 +1011,17 @@ public class GamePanel extends JPanel implements Runnable {
             if (z.isAlive()) {
                 z.checkPlantCollision(plants); // 检测与植物碰撞
                 z.update();
+
+                // 大蒜：被咬后换到相邻的一行，Y 按僵尸自己的姿态贴到新草坪
+                int laneShift = z.consumeLaneShift();
+                if (laneShift != 0) {
+                    int newRow = z.getRow() + laneShift;
+                    if (newRow >= 0 && newRow < GRID_ROWS) {
+                        z.setRow(newRow);
+                        z.setLaneGroundY(laneBottomFor(newRow));
+                    }
+                }
+
                 // 僵尸越过草坪左边界（家门）：
                 // 先看这一行的小推车还能不能用 —— 能用就启动推车把它碾了，
                 // 只有该行推车已经用掉（或本就没有）时，才算僵尸进屋、游戏结束。
@@ -546,6 +1100,26 @@ public class GamePanel extends JPanel implements Runnable {
 
             if (m.isFinished()) {
                 mowers.remove(i);
+            }
+        }
+
+        // 6. 满屏草坪：所有波次刷完且场上僵尸清空 → 等 4 秒再离开这一局
+        LevelConfig cfg = waveConfig();
+        if (cfg != null && currentState == GameState.FULL_LAWN
+                && hardWaveIndex >= cfg.waves) {
+            if (hasTargetableZombie()) {
+                levelClearDelayFrames = 0;
+            } else if (levelClearDelayFrames <= 0) {
+                levelClearDelayFrames = LEVEL_CLEAR_DELAY_FRAMES;
+            } else if (--levelClearDelayFrames <= 0) {
+                levelClearDelayFrames = 0;
+                if (selectedMode == GameMode.HARD) {
+                    levelCleared[currentLevelIndex] = true;
+                    enterLevelSelect();
+                } else {
+                    // 简单模式只有这一关，打完回主菜单
+                    currentState = GameState.MENU;
+                }
             }
         }
     }

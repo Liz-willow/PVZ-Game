@@ -6,6 +6,7 @@ import javax.imageio.ImageReader;
 import javax.imageio.metadata.IIOMetadataNode;
 import javax.imageio.stream.ImageInputStream;
 import javax.swing.ImageIcon;
+import java.awt.Color;
 import java.awt.Component;
 import java.awt.Graphics2D;
 import java.awt.Image;
@@ -18,7 +19,7 @@ import org.w3c.dom.NodeList;
 public abstract class Zombie extends GameObject {
     // --- 僵尸状态枚举 ---
     public enum ZombieState {
-        WAIT,               // 右侧待机（出场等待动画）
+        WAIT,               // 右侧待机
         WALK,               // 正常行走
         ATTACK,             // 啃咬攻击
         LOST_HEAD_WALK,     // 掉头后行走
@@ -33,8 +34,11 @@ public abstract class Zombie extends GameObject {
     public static final int FEET_OFFSET_Y = 103; // 可见脚底距图片顶部的距离
     public static final int BODY_OFFSET_X = 53;  // 可见身体距图片左边缘的偏移
 
-    // --- 啃咬节奏：每 0.5 秒咬一口，12 口正好 6 秒吃完一株植物 ---
+    // --- 啃咬节奏：每 0.5 秒咬一口，每口固定 25 点伤害 ---
+    // 300 血量的向日葵 / 豌豆射手正好 12 口、约 6 秒被吃完；
+    // 坚果墙 1100 血要咬 22 秒，大蒜 400 血约 8 秒，血量终于有意义了。
     public static final int BITE_INTERVAL_MS = 500;
+    public static final int BITE_DAMAGE = 25;
     public static final int EAT_DURATION_MS = 6000;
     public static final int DEATH_ANIM_FRAMES = 45; // 死亡动画约 0.75 秒
 
@@ -82,6 +86,8 @@ public abstract class Zombie extends GameObject {
     private long biteTimer = 0;      // 上一次啃咬的时间戳（0 表示还没咬过）
     private int waitFrames = 0;      // 右侧待机剩余帧数
     private int deathFrames = 0;     // 死亡动画剩余帧数
+    private int freezeFrames = 0;    // 被寒冰菇冰冻的剩余帧数
+    private int pendingLaneShift = 0; // 大蒜要求的换行方向（-1 上 / +1 下），由 GamePanel 消费
 
     public Zombie(int x, int y, int hp) {
         super(x, y, DRAW_WIDTH, DRAW_HEIGHT, hp);
@@ -122,6 +128,13 @@ public abstract class Zombie extends GameObject {
             if (deathFrames > 0) {
                 deathFrames--;
             }
+            updateCurrentImage();
+            return;
+        }
+
+        // 被寒冰菇冻住：停止移动和啃咬，倒计时结束自动解冻
+        if (freezeFrames > 0) {
+            freezeFrames--;
             updateCurrentImage();
             return;
         }
@@ -197,7 +210,7 @@ public abstract class Zombie extends GameObject {
      * 检查僵尸前方是否有植物（碰撞检测与进食逻辑）
      */
     public void checkPlantCollision(java.util.List<Plant> plants) {
-        if (!isTargetable()) return;
+        if (!isTargetable() || isFrozen()) return;
         if (state == ZombieState.WAIT) return; // 待机时不吃东西
 
         boolean eatingNow = false;
@@ -205,13 +218,10 @@ public abstract class Zombie extends GameObject {
         for (Plant plant : plants) {
             if (!plant.isAlive()) continue;
 
-            // 判定条件：同一行，且僵尸可见身体与植物矩形发生重叠
+            // 判定条件：同一行，且植物确实挡在僵尸身前
             if (this.row != plant.getRow()) continue;
 
-            int bodyLeft = getBodyX();
-            int bodyRight = bodyLeft + 55; // 可见身体宽度约 55 像素
-            boolean overlap = bodyLeft <= plant.getX() + plant.getWidth()
-                    && bodyRight >= plant.getX();
+            boolean overlap = isPlantInFront(plant);
 
             if (overlap) {
                 eatingNow = true;
@@ -242,8 +252,21 @@ public abstract class Zombie extends GameObject {
 }
 
     /**
-     * 咬一口：每 BITE_INTERVAL_MS 毫秒咬一次。
-     * 伤害 = 植物最大血量 / 12，保证任何植物都是 6 秒被吃完。
+     * 植物是不是真的挡在僵尸"身前"。
+     * 僵尸朝左走，可见身体的前端就是左边缘 getBodyX()：
+     * 只有右边缘已经越过前端（没被走过）、左边缘又还在前端右边或正好在前端（没被甩到身后）
+     * 的植物才算挡住。之前用"身体矩形和植物矩形有交集"，大蒜把僵尸换到新行后，
+     * 新行里落在僵尸身体侧面/身后的大蒜也会被判成碰撞，于是一路被推到最边上的行。
+     */
+    protected boolean isPlantInFront(Plant plant) {
+        int frontX = getBodyX();
+        return plant.getX() + plant.getWidth() >= frontX
+                && plant.getX() <= frontX;
+    }
+
+    /**
+     * 咬一口：每 BITE_INTERVAL_MS 毫秒咬一次，每口固定 BITE_DAMAGE 点伤害。
+     * 这样血量高的植物（坚果墙）才真的更耐啃。
      */
     private void bite(Plant plant) {
         long now = System.currentTimeMillis();
@@ -251,12 +274,8 @@ public abstract class Zombie extends GameObject {
             return; // 还没到下一口
         }
 
-        int biteCount = EAT_DURATION_MS / BITE_INTERVAL_MS; // 12 口
-        int maxHp = Math.max(1, plant.getMaxHp());
-        // 向上取整，避免出现 0 伤害
-        int damage = Math.max(1, (maxHp + biteCount - 1) / biteCount);
-
-        plant.takeDamage(damage);
+        plant.takeDamage(BITE_DAMAGE);
+        plant.onBitten(this); // 大蒜会在这里要求僵尸换到相邻行
         biteTimer = now;
     }
 
@@ -374,6 +393,12 @@ public abstract class Zombie extends GameObject {
             int headH = (int) Math.round(head.getHeight(null) * headDropScale);
             g2.drawImage(head, headDropX, headDropY, headW, headH, observer);
         }
+
+        // 3. 被寒冰菇冻住时盖一层淡蓝色，给玩家明确的视觉反馈
+        if (isFrozen() && isTargetable()) {
+            g2.setColor(new Color(120, 200, 255, 90));
+            g2.fillRect(getBodyX(), y, 70, height);
+        }
     }
 
     /**
@@ -438,5 +463,39 @@ public abstract class Zombie extends GameObject {
 
     public int getRow() {
         return row;
+    }
+
+    /** 换行时同步脚底高度，由 GamePanel 按当前模式的网格算出 y */
+    public void setY(int y) {
+        this.y = y;
+    }
+
+    /**
+     * 换行：传入目标行的"草坪底边 Y"。
+     * 普通僵尸就是"底边 - 脚底偏移"；气球僵尸会按自己当前的姿态（飘着/下落/落地）换算。
+     */
+    public void setLaneGroundY(int laneBottomY) {
+        setY(laneBottomY - FEET_OFFSET_Y);
+    }
+
+    /** 被寒冰菇冰冻 frames 帧 */
+    public void freeze(int frames) {
+        this.freezeFrames = Math.max(this.freezeFrames, frames);
+    }
+
+    public boolean isFrozen() {
+        return freezeFrames > 0;
+    }
+
+    /** 大蒜咬到时，请求把僵尸推到相邻行（-1 上 / +1 下） */
+    public void requestLaneShift(int direction) {
+        this.pendingLaneShift = direction;
+    }
+
+    /** GamePanel 取走换行请求，返回 0 表示没有请求 */
+    public int consumeLaneShift() {
+        int d = pendingLaneShift;
+        pendingLaneShift = 0;
+        return d;
     }
 }
